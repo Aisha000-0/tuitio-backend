@@ -197,6 +197,9 @@ func readinessReason(st store.IndexerStatus, maxStale time.Duration) string {
 }
 
 func (s *Server) institutions(w http.ResponseWriter, r *http.Request) {
+	if !allowQueryParams(w, r, "limit", "cursor") {
+		return
+	}
 	limit, cursor, ok := s.pageParams(w, r)
 	if !ok {
 		return
@@ -216,6 +219,9 @@ func (s *Server) institutions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) institution(w http.ResponseWriter, r *http.Request) {
+	if !allowQueryParams(w, r) {
+		return
+	}
 	one, err := s.store.Institution(r.Context(), r.PathValue("address"))
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "institution not found")
@@ -231,6 +237,9 @@ func (s *Server) institution(w http.ResponseWriter, r *http.Request) {
 // institutionStats serves per-school grant and term totals aggregated in SQL,
 // replacing the N+1 queries the institution page would otherwise run.
 func (s *Server) institutionStats(w http.ResponseWriter, r *http.Request) {
+	if !allowQueryParams(w, r) {
+		return
+	}
 	st, err := s.store.InstitutionStats(r.Context(), r.PathValue("address"))
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "institution not found")
@@ -244,6 +253,9 @@ func (s *Server) institutionStats(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) grants(w http.ResponseWriter, r *http.Request) {
+	if !allowQueryParams(w, r, "sponsor", "institution", "status", "limit", "cursor") {
+		return
+	}
 	limit, cursor, ok := s.pageParams(w, r)
 	if !ok {
 		return
@@ -269,6 +281,9 @@ func (s *Server) grants(w http.ResponseWriter, r *http.Request) {
 // knows the time basis of the list. This reads the indexed model only; the
 // authoritative check still happens on-chain when sweep runs.
 func (s *Server) dueTerms(w http.ResponseWriter, r *http.Request) {
+	if !allowQueryParams(w, r, "as_of", "limit") {
+		return
+	}
 	now := time.Now().Unix()
 	if raw := r.URL.Query().Get("as_of"); raw != "" {
 		ts, err := strconv.ParseInt(raw, 10, 64)
@@ -292,6 +307,9 @@ func (s *Server) dueTerms(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) grant(w http.ResponseWriter, r *http.Request) {
+	if !allowQueryParams(w, r) {
+		return
+	}
 	id, ok := parseID(w, r.PathValue("id"))
 	if !ok {
 		return
@@ -309,6 +327,9 @@ func (s *Server) grant(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) terms(w http.ResponseWriter, r *http.Request) {
+	if !allowQueryParams(w, r) {
+		return
+	}
 	id, ok := parseID(w, r.PathValue("id"))
 	if !ok {
 		return
@@ -348,6 +369,9 @@ func (s *Server) term(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
+	if !allowQueryParams(w, r, "limit", "cursor") {
+		return
+	}
 	limit, cursor, ok := s.pageParams(w, r)
 	if !ok {
 		return
@@ -371,6 +395,9 @@ func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
 // can fall back to polling the identical contract. The connection closes when
 // the client disconnects or the server shuts down.
 func (s *Server) activityStream(w http.ResponseWriter, r *http.Request) {
+	if !allowQueryParams(w, r) {
+		return
+	}
 	if s.broker == nil {
 		writeError(w, http.StatusServiceUnavailable, "live activity stream is disabled")
 		return
@@ -423,6 +450,9 @@ func (s *Server) activityStream(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
+	if !allowQueryParams(w, r) {
+		return
+	}
 	st, err := s.store.CachedStats(r.Context(), s.statsCacheTTL)
 	if err != nil {
 		writeInternal(w, r, "stats", err)
@@ -435,6 +465,9 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 // to skip history, so a frozen or incomplete read model is visible instead of
 // silently serving stale data.
 func (s *Server) indexer(w http.ResponseWriter, r *http.Request) {
+	if !allowQueryParams(w, r) {
+		return
+	}
 	st, err := s.store.IndexerStatus(r.Context())
 	if err != nil {
 		writeInternal(w, r, "indexer status", err)
@@ -456,6 +489,25 @@ func (s *Server) pageParams(w http.ResponseWriter, r *http.Request) (limit int, 
 		return 0, "", false
 	}
 	return limit, r.URL.Query().Get("cursor"), true
+}
+
+// allowQueryParams rejects any query parameter not named in allowed, writing a
+// 400 and returning false if it finds one. A typo'd filter (?institutons= for
+// ?institution=) is otherwise silently ignored by url.Values.Get and the
+// caller gets an unfiltered page back with no indication anything was wrong;
+// this makes that fail loudly instead.
+func allowQueryParams(w http.ResponseWriter, r *http.Request, allowed ...string) bool {
+	allow := make(map[string]bool, len(allowed))
+	for _, a := range allowed {
+		allow[a] = true
+	}
+	for key := range r.URL.Query() {
+		if !allow[key] {
+			writeError(w, http.StatusBadRequest, "unknown query parameter: "+key)
+			return false
+		}
+	}
+	return true
 }
 
 // nextPageURL builds the absolute URL a client can follow to fetch the next
